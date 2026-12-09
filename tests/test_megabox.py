@@ -103,6 +103,30 @@ class ParseScheduleTest(unittest.TestCase):
             megabox.parse_schedule(json.dumps({"statCd": 0, "megaMap": None}))
 
 
+class RequestErrorTest(unittest.TestCase):
+    """접속 오류가 어떤 종류든 MegaboxError로 바뀌는지 봅니다."""
+
+    def fetch_with(self, error):
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.side_effect = error
+        with mock.patch("urllib.request.urlopen", return_value=response):
+            megabox.fetch_schedule("0028", "20261222")
+
+    def test_incomplete_read(self):
+        import http.client
+        with self.assertRaises(megabox.MegaboxError):
+            self.fetch_with(http.client.IncompleteRead(b"half"))
+
+    def test_bad_status_line(self):
+        import http.client
+        with self.assertRaises(megabox.MegaboxError):
+            self.fetch_with(http.client.BadStatusLine("x"))
+
+    def test_timeout(self):
+        with self.assertRaises(megabox.MegaboxError):
+            self.fetch_with(TimeoutError("timed out"))
+
+
 class FindOpenShowingsTest(unittest.TestCase):
     def test_screen_and_movie(self):
         matched = megabox.find_open_showings(SHOWINGS, "20261222", "DOLBY CINEMA", "듄: 파트 3")
@@ -111,6 +135,16 @@ class FindOpenShowingsTest(unittest.TestCase):
     def test_ignores_spacing_and_case(self):
         matched = megabox.find_open_showings(SHOWINGS, "20261222", "dolby  cinema", "듄:파트3")
         self.assertEqual(len(matched), 1)
+
+    def test_ignores_punctuation_variants_in_title(self):
+        for title in ["듄 파트 3", "듄：파트 3", "듄:파트3", "듄 - 파트 3", "[돌비] 듄: 파트 3 무대인사", "듄&#58; 파트 3"]:
+            items = [showing("20261222", title, "DOLBY CINEMA [Laser]")]
+            matched = megabox.find_open_showings(items, "20261222", "DOLBY CINEMA", "듄: 파트 3")
+            self.assertEqual(len(matched), 1, title)
+
+    def test_non_string_fields_do_not_crash(self):
+        items = [showing("20261222", 12345, None)]
+        self.assertEqual(megabox.find_open_showings(items, "20261222", "DOLBY CINEMA", "듄"), [])
 
     def test_other_part_is_not_matched(self):
         matched = megabox.find_open_showings(SHOWINGS, "20261222", "DOLBY CINEMA", "듄: 파트 2")
@@ -149,6 +183,8 @@ class WatchTest(unittest.TestCase):
             mock.patch.object(main.time, "sleep"),
             mock.patch.object(megabox, "resolve_branch_no", return_value="0028"),
             mock.patch.object(main, "log"),
+            mock.patch.object(main, "count_api_check_showings", return_value=30),
+            mock.patch.object(mailer, "verify_login"),
         ]
         for patch in patches:
             patch.start()
@@ -174,11 +210,67 @@ class WatchTest(unittest.TestCase):
             self.assertEqual(main.watch(self.target), main.RESULT_CONTINUE)
         send.assert_not_called()
 
-    def test_expired_after_target_date(self):
+    def test_expired_after_target_date_sends_notice(self):
         self.now.now.return_value = main.datetime(2026, 12, 23, 0, 5, tzinfo=main.KST)
-        with mock.patch.object(megabox, "fetch_schedule") as fetch:
+        with mock.patch.object(megabox, "fetch_schedule") as fetch, \
+                mock.patch.object(mailer, "send_email") as send:
             self.assertEqual(main.watch(self.target), main.RESULT_EXPIRED)
         fetch.assert_not_called()
+        self.assertEqual(send.call_count, 1)
+        self.assertIn("감시를 끝냅니다", send.call_args.args[0])
+
+    def test_expired_even_when_notice_mail_fails(self):
+        self.now.now.return_value = main.datetime(2026, 12, 23, 0, 5, tzinfo=main.KST)
+        with mock.patch.object(mailer, "send_email", side_effect=mailer.MailError("실패")):
+            self.assertEqual(main.watch(self.target), main.RESULT_EXPIRED)
+
+    def test_unexpected_exception_does_not_kill_the_loop(self):
+        import http.client
+        schedule = [http.client.IncompleteRead(b"x"), KeyError("boom"), [SHOWINGS[1]]]
+        with mock.patch.object(megabox, "fetch_schedule", side_effect=schedule), \
+                mock.patch.object(mailer, "send_email") as send:
+            self.assertEqual(main.watch(self.target), main.RESULT_OPENED)
+        self.assertEqual(send.call_count, 1)
+
+    def test_mail_login_rejected_while_open_ends_as_broken(self):
+        with mock.patch.object(megabox, "fetch_schedule", return_value=[SHOWINGS[1]]), \
+                mock.patch.object(mailer, "send_email", side_effect=mailer.MailAuthError("535")):
+            self.assertEqual(main.watch(self.target), main.RESULT_MAIL_BROKEN)
+
+    def test_periodic_login_rejection_ends_as_broken(self):
+        with mock.patch.object(config, "MAIL_CHECK_INTERVAL_MINUTES", 0), \
+                mock.patch.object(mailer, "verify_login", side_effect=mailer.MailAuthError("535")) as verify, \
+                mock.patch.object(megabox, "fetch_schedule", return_value=[]), \
+                mock.patch.object(mailer, "send_email") as send:
+            self.assertEqual(main.watch(self.target), main.RESULT_MAIL_BROKEN)
+        self.assertEqual(verify.call_count, config.MAIL_REJECTION_LIMIT)
+        send.assert_not_called()
+
+    def test_periodic_login_network_error_keeps_watching(self):
+        with mock.patch.object(config, "MAIL_CHECK_INTERVAL_MINUTES", 0), \
+                mock.patch.object(mailer, "verify_login", side_effect=mailer.MailError("timeout")), \
+                mock.patch.object(megabox, "fetch_schedule", side_effect=[[], [SHOWINGS[1]]]), \
+                mock.patch.object(mailer, "send_email"):
+            self.assertEqual(main.watch(self.target), main.RESULT_OPENED)
+
+    def test_empty_api_check_sends_one_warning_and_keeps_watching(self):
+        rounds = config.API_CHECK_FAILURE_LIMIT + 3
+        schedule = [[]] * rounds + [[SHOWINGS[1]]]
+        with mock.patch.object(main, "count_api_check_showings", return_value=0) as api_check, \
+                mock.patch.object(megabox, "fetch_schedule", side_effect=schedule), \
+                mock.patch.object(mailer, "send_email") as send:
+            self.assertEqual(main.watch(self.target), main.RESULT_OPENED)
+        subjects = [call.args[0] for call in send.call_args_list]
+        self.assertEqual(len(subjects), 2)
+        self.assertIn("빈 목록", subjects[0])
+        self.assertIn("열렸습니다", subjects[1])
+        self.assertEqual(api_check.call_count, rounds + 1)
+
+    def test_api_check_runs_once_per_interval_when_healthy(self):
+        with mock.patch.object(megabox, "fetch_schedule", side_effect=[[], [], [], [SHOWINGS[1]]]), \
+                mock.patch.object(mailer, "send_email"):
+            self.assertEqual(main.watch(self.target), main.RESULT_OPENED)
+        self.assertEqual(main.count_api_check_showings.call_count, 1)
 
     def test_error_mail_once_after_consecutive_failures_then_recovers(self):
         failures = [megabox.MegaboxError("막힘")] * (config.MAX_CONSECUTIVE_FAILURES + 3)
@@ -231,9 +323,72 @@ class MailIsReadyTest(unittest.TestCase):
     def test_verify_login_maps_rejected_password(self):
         error = mailer.smtplib.SMTPAuthenticationError(535, b"not accepted")
         with mock.patch.object(mailer.smtplib, "SMTP_SSL") as smtp_ssl:
-            smtp_ssl.return_value.__enter__.return_value.login.side_effect = error
+            smtp_ssl.return_value.login.side_effect = error
             with self.assertRaises(mailer.MailAuthError):
                 mailer.verify_login()
+
+
+class SendEmailTest(unittest.TestCase):
+    def setUp(self):
+        patches = [
+            mock.patch.object(config, "NAVER_USER", "someone"),
+            mock.patch.object(config, "NAVER_APP_PASSWORD", "secret"),
+            mock.patch.object(config, "MAIL_TO", "someone@example.com"),
+            mock.patch.object(mailer.time, "sleep"),
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.smtp_ssl = mock.patch.object(mailer.smtplib, "SMTP_SSL").start()
+        self.addCleanup(mock.patch.stopall)
+        self.smtp = self.smtp_ssl.return_value
+        self.smtp.send_message.return_value = {}
+
+    def test_sends_with_required_headers(self):
+        mailer.send_email("제목", "본문")
+        message = self.smtp.send_message.call_args.args[0]
+        self.assertEqual(message["From"], "someone@naver.com")
+        self.assertEqual(message["To"], "someone@example.com")
+        self.assertTrue(message["Date"])
+        self.assertTrue(message["Message-ID"])
+
+    def test_error_while_closing_does_not_resend(self):
+        self.smtp.quit.side_effect = mailer.smtplib.SMTPServerDisconnected("closed")
+        mailer.send_email("제목", "본문")
+        self.assertEqual(self.smtp.send_message.call_count, 1)
+
+    def test_retries_connection_errors_then_fails(self):
+        self.smtp.send_message.side_effect = OSError("reset")
+        with self.assertRaises(mailer.MailError):
+            mailer.send_email("제목", "본문")
+        self.assertEqual(self.smtp.send_message.call_count, config.MAIL_RETRY_COUNT)
+
+    def test_rejected_login_is_not_retried(self):
+        self.smtp.login.side_effect = mailer.smtplib.SMTPAuthenticationError(535, b"no")
+        with self.assertRaises(mailer.MailAuthError):
+            mailer.send_email("제목", "본문")
+        self.assertEqual(self.smtp.login.call_count, 1)
+        self.smtp.send_message.assert_not_called()
+
+    def test_refused_recipient_is_an_error(self):
+        self.smtp.send_message.return_value = {"someone@example.com": (550, b"no")}
+        with self.assertRaises(mailer.MailError):
+            mailer.send_email("제목", "본문")
+
+
+class ReportMailTest(unittest.TestCase):
+    def test_report_lists_every_showing_with_verdict(self):
+        day = date(2026, 12, 22)
+        showings = SHOWINGS[:4]
+        matched = megabox.find_open_showings(showings, "20261222", "DOLBY CINEMA", "듄: 파트 3")
+        closed_day = date(2026, 12, 23)
+        subject, body = main.build_report_mail("0028", day, [(day, showings, matched), (closed_day, [], [])])
+        self.assertIn("현재 상태 보고", subject)
+        self.assertIn("예매 열림", body)
+        self.assertIn("아직 열리지 않음", body)
+        self.assertEqual(body.count("[조건 일치]"), 1)
+        self.assertEqual(body.count("[해당 없음]"), 3)
+        self.assertIn("[조건 일치] 15:45 듄: 파트 3 / DOLBY CINEMA [Laser]", body)
 
 
 if __name__ == "__main__":

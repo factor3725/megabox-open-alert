@@ -1,8 +1,10 @@
 """메가박스 사이트에서 극장 코드와 상영시간표를 읽습니다."""
 
 import html
+import http.client
 import json
 import re
+import unicodedata
 import urllib.request
 
 import config
@@ -22,18 +24,25 @@ def _request(url, *, data=None, headers=None):
     try:
         with urllib.request.urlopen(request, timeout=config.REQUEST_TIMEOUT_SECONDS) as response:
             return response.read().decode("utf-8", errors="replace")
-    except OSError as error:  # URLError, HTTPError, timeout이 모두 OSError입니다.
-        raise MegaboxError(f"{url} 요청에 실패했습니다: {error}") from error
+    except (OSError, http.client.HTTPException) as error:
+        # URLError, HTTPError, timeout은 OSError이고,
+        # 응답이 중간에 끊기는 IncompleteRead 등은 HTTPException입니다.
+        raise MegaboxError(f"{url} 요청에 실패했습니다: {type(error).__name__}: {error}") from error
 
 
 def normalize(text):
-    """비교할 수 있도록 HTML entity를 풀고 공백을 없앤 뒤 소문자로 바꿉니다."""
-    return re.sub(r"\s+", "", html.unescape(text or "")).casefold()
+    """비교할 수 있도록 글자와 숫자만 남기고 소문자로 바꿉니다.
+
+    HTML entity를 풀고, 전각 문자를 반각으로 바꾸고, 공백과 기호를 모두 없앱니다.
+    "듄: 파트 3", "듄:파트3", "듄 파트 3", "듄：파트 3"이 모두 같은 값이 됩니다.
+    """
+    text = unicodedata.normalize("NFKC", html.unescape(str(text or "")))
+    return re.sub(r"[\W_]+", "", text).casefold()
 
 
 def clean(text):
     """화면에 보여 줄 수 있도록 HTML entity만 풉니다."""
-    return html.unescape(text or "").strip()
+    return html.unescape(str(text or "")).strip()
 
 
 def parse_branch_no(list_html, area_name, theater_name):
@@ -116,16 +125,26 @@ def find_open_showings(showings, play_date, screen_keyword, movie_keyword):
         if movie_key and movie_key not in normalize(showing.get("movieNm")):
             continue
         matched.append(showing)
-    return sorted(matched, key=lambda showing: showing.get("playStartTime") or "")
+    return sort_showings(matched)
+
+
+def sort_showings(showings):
+    """시작 시각, 상영관 이름 순서로 정렬합니다."""
+    return sorted(
+        (showing for showing in showings if isinstance(showing, dict)),
+        key=lambda showing: (str(showing.get("playStartTime") or ""), clean(showing.get("theabExpoNm"))),
+    )
 
 
 def describe(showing):
     """상영 1건을 사람이 읽을 수 있는 1줄로 만듭니다."""
-    return "{start} {movie} / {screen} ({kind}) 남은 좌석 {rest}/{total}".format(
+    bookable = showing.get("bokdAbleAt")
+    return "{start} {movie} / {screen} ({kind}) 남은 좌석 {rest}/{total}, 예매 {bookable}".format(
         start=showing.get("playStartTime", "?"),
         movie=clean(showing.get("movieNm")),
         screen=clean(showing.get("theabExpoNm")),
         kind=clean(showing.get("playKindNm")),
         rest=showing.get("restSeatCnt", "?"),
         total=showing.get("totSeatCnt", "?"),
+        bookable="가능" if bookable == "Y" else f"불가 표시({bookable})",
     )
