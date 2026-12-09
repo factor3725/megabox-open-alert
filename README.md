@@ -11,7 +11,7 @@ GitHub Actions에서 계속 실행됩니다.
 - 확인 주기는 `CHECK_INTERVAL_MINUTES`분이고, 매번 `JITTER_SECONDS`초 안에서 랜덤 오차를 더합니다. (3분이면 165초에서 195초 사이)
 - 확인이 `MAX_CONSECUTIVE_FAILURES`번 연속으로 실패하면 오류 메일을 1통 보냅니다.
 
-## 설정 바꾸기
+## 설정 변경
 
 `config.py`의 상수만 고치면 됩니다.
 
@@ -28,7 +28,7 @@ GitHub Actions에서 계속 실행됩니다.
 
 키워드는 띄어쓰기와 대소문자를 무시하고 비교합니다.
 
-## 처음 설정하기
+## 초기 설정
 
 1. Naver 메일의 환경설정, POP3/IMAP 설정에서 SMTP 사용을 켭니다. 2단계 인증을 쓰면 앱 비밀번호를 발급합니다.
 2. 저장소의 Settings, Secrets and variables, Actions에서 Secret 3개를 등록합니다.
@@ -53,12 +53,12 @@ Secret이 등록되지 않은 동안에는 감시를 시작하지 않고 경고�
 - job이 끝날 때 다음 실행을 스스로 시작합니다. 교대할 때 1분 안팎의 공백이 생길 수 있습니다.
 - 30분마다 도는 schedule은 감시가 죽었을 때 다시 살리는 안전장치입니다. 이미 감시 중이면 `guard` job에서 바로 끝납니다.
 
-## 멈추기와 다시 쓰기
+## 중단, 재실행
 
-- 멈추기: `gh workflow disable watch.yml`을 실행하고, 진행 중인 실행은 Actions 탭에서 취소합니다.
-- 다시 쓰기: `config.py`의 상수를 고쳐서 push하고 `gh workflow enable watch.yml`, `gh workflow run watch.yml`을 차례로 실행합니다.
+- 중단: `gh workflow disable watch.yml`을 실행하고, 진행 중인 실행은 Actions 탭에서 취소합니다.
+- 재실행: `config.py`의 상수를 고쳐서 push하고 `gh workflow enable watch.yml`, `gh workflow run watch.yml`을 차례로 실행합니다.
 
-## 로컬에서 확인하기
+## 로컬 테스트
 
 패키지를 설치할 필요가 없습니다. (Python 3.9 이상, 표준 라이브러리만 사용)
 
