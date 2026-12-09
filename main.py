@@ -177,6 +177,27 @@ def watch(target):
         time.sleep(wait)
 
 
+def mail_is_ready():
+    """감시를 시작하기 전에 메일을 보낼 수 있는 상태인지 확인합니다.
+
+    설정이 비었거나 로그인이 거부되면 감시해도 알림을 보낼 수 없으므로 False를 돌려줍니다.
+    서버에 잠깐 연결이 안 되는 정도는 넘어가고 감시를 시작합니다.
+    """
+    if not (config.NAVER_USER and config.NAVER_APP_PASSWORD and config.MAIL_TO):
+        log("오류: 메일 설정(NAVER_USER, NAVER_APP_PASSWORD, MAIL_TO)이 비어 있어서 감시를 시작하지 않습니다.")
+        return False
+    try:
+        mailer.verify_login()
+        log("메일 로그인을 확인했습니다.")
+    except mailer.MailAuthError as error:
+        log(f"오류: {error}")
+        log("알림을 보낼 수 없는 상태라서 감시를 시작하지 않습니다. NAVER_USER와 NAVER_APP_PASSWORD를 확인해 주세요.")
+        return False
+    except mailer.MailError as error:
+        log(f"메일 로그인 확인을 건너뜁니다: {error}")
+    return True
+
+
 def run_once(target):
     branch_no = megabox.resolve_branch_no(config.AREA_NAME, config.THEATER_NAME)
     log(f"극장 코드: {branch_no} ({config.AREA_NAME} / {config.THEATER_NAME})")
@@ -214,6 +235,8 @@ def main():
         elif args.once:
             run_once(target)
         else:
+            if not mail_is_ready():
+                return 1
             write_result(watch(target))
     except (megabox.MegaboxError, mailer.MailError) as error:
         log(f"오류: {error}")

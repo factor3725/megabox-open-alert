@@ -198,5 +198,43 @@ class WatchTest(unittest.TestCase):
         main.time.sleep.assert_called_with(main.MAIL_FAILURE_RETRY_SECONDS)
 
 
+class MailIsReadyTest(unittest.TestCase):
+    def setUp(self):
+        patches = [
+            mock.patch.object(main, "log"),
+            mock.patch.object(config, "NAVER_USER", "someone"),
+            mock.patch.object(config, "NAVER_APP_PASSWORD", "secret"),
+            mock.patch.object(config, "MAIL_TO", "someone@example.com"),
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_ready_when_login_works(self):
+        with mock.patch.object(mailer, "verify_login"):
+            self.assertTrue(main.mail_is_ready())
+
+    def test_not_ready_when_login_is_rejected(self):
+        with mock.patch.object(mailer, "verify_login", side_effect=mailer.MailAuthError("535")):
+            self.assertFalse(main.mail_is_ready())
+
+    def test_ready_when_server_is_temporarily_unreachable(self):
+        with mock.patch.object(mailer, "verify_login", side_effect=mailer.MailError("timeout")):
+            self.assertTrue(main.mail_is_ready())
+
+    def test_not_ready_when_settings_are_empty(self):
+        with mock.patch.object(config, "MAIL_TO", ""), \
+                mock.patch.object(mailer, "verify_login") as verify:
+            self.assertFalse(main.mail_is_ready())
+        verify.assert_not_called()
+
+    def test_verify_login_maps_rejected_password(self):
+        error = mailer.smtplib.SMTPAuthenticationError(535, b"not accepted")
+        with mock.patch.object(mailer.smtplib, "SMTP_SSL") as smtp_ssl:
+            smtp_ssl.return_value.__enter__.return_value.login.side_effect = error
+            with self.assertRaises(mailer.MailAuthError):
+                mailer.verify_login()
+
+
 if __name__ == "__main__":
     unittest.main()
