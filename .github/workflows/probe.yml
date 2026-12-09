@@ -33,7 +33,7 @@ jobs:
               "https://www.megabox.co.kr/on/oh/ohc/Brch/schedulePage.do" || echo "ERR")
             echo "schedule api: status=$code"
             [ "$code" = "200" ] || fail=1
-            python3 -c "import json; m=json.load(open('sched.json'))['megaMap']; print('json ok: showings=%d open dates=%d' % (len(m['movieFormList']), len(m['movieFormDeList'])))" || { fail=1; head -c 500 sched.json; echo; }
+            python3 -c "import json; j=json.load(open('sched.json')); print('json ok: statCd=%s showings=%d' % (j['statCd'], len(j['megaMap']['movieFormList'])))" || { fail=1; head -c 500 sched.json; echo; }
             sleep 5
           done
           exit $fail
