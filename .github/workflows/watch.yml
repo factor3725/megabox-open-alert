@@ -19,7 +19,7 @@ on:
         type: string
         default: ""
   schedule:
-    - cron: "7,37 * * * *"
+    - cron: "11,41 * * * *"
 
 permissions:
   actions: write
@@ -115,6 +115,21 @@ jobs:
           REPORT_DATES: ${{ inputs.report_dates }}
         run: python3 -u main.py --test-mail --report-dates "$REPORT_DATES"
 
+      # 감시가 죽었을 때 되살리는 watchdog이 돌고 있는지 확인하고, 없으면 시작합니다.
+      # 여기서 문제가 생겨도 감시는 그대로 시작합니다.
+      - name: Make sure the watchdog is running
+        if: ${{ !inputs.test_mail }}
+        continue-on-error: true
+        run: |
+          gh workflow enable watchdog.yml || true
+          active=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/watchdog.yml/runs?per_page=30" \
+            --jq '[.workflow_runs[] | select(.status != "completed")] | length')
+          echo "진행 중인 watchdog 실행: $active개"
+          if [ "$active" = "0" ]; then
+            gh workflow run watchdog.yml --ref "$GITHUB_REF_NAME"
+            echo "watchdog을 시작했습니다."
+          fi
+
       - name: Watch
         id: watch
         if: ${{ !inputs.test_mail }}
@@ -136,4 +151,6 @@ jobs:
 
       - name: Stop watching
         if: steps.watch.outputs.result == 'opened' || steps.watch.outputs.result == 'expired'
-        run: gh workflow disable watch.yml
+        run: |
+          gh workflow disable watch.yml
+          gh workflow disable watchdog.yml || true

@@ -52,12 +52,14 @@ Secret이 등록되지 않은 동안에는 감시를 시작하지 않고 경고�
 - GitHub Actions의 cron은 최소 5분 간격이고 자주 밀려서, cron으로 매번 확인하지 않습니다.
 - `watch` job 1개가 약 5시간 30분 동안 loop를 돌면서 직접 대기 시간을 조절합니다.
 - job이 끝날 때 다음 실행을 스스로 시작합니다. 교대할 때 1분 안팎의 공백이 생길 수 있습니다.
-- 30분마다 도는 schedule은 감시가 죽었을 때 다시 살리는 안전장치입니다. 이미 감시 중이면 `guard` job에서 바로 끝납니다.
+- `watchdog` workflow가 5분마다 감시 실행이 살아 있는지 확인하고, 2번 연속으로 없으면 감시를 다시 시작합니다. `watchdog`도 같은 방식으로 약 5시간 30분씩 돌면서 스스로 교대합니다.
+- `watch`는 시작할 때마다 `watchdog`이 돌고 있는지 확인하고, 없으면 시작합니다. 둘이 서로를 살리는 구조입니다.
+- schedule도 걸어 두었지만 GitHub가 실행하지 않는 경우가 있어서 복구를 schedule에 맡기지 않습니다. 이미 실행 중이면 `guard` job에서 바로 끝납니다.
 
 ## 중단, 재실행
 
-- 중단: `gh workflow disable watch.yml`을 실행하고, 진행 중인 실행은 Actions 탭에서 취소합니다.
-- 재실행: `config.py`의 상수를 고쳐서 push하고 `gh workflow enable watch.yml`, `gh workflow run watch.yml`을 차례로 실행합니다.
+- 중단: `gh workflow disable watch.yml`을 실행하고, 진행 중인 `watch` 실행은 Actions 탭에서 취소합니다. `watchdog`은 감시 workflow가 꺼진 것을 보고 5분 안에 스스로 멈춥니다.
+- 재실행: `config.py`의 상수를 고쳐서 push하고 `gh workflow enable watch.yml`, `gh workflow run watch.yml`을 차례로 실행합니다. `watchdog`은 `watch`가 시작하면서 다시 켭니다.
 
 ## 로컬 테스트
 
