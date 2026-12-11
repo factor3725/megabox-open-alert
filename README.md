@@ -1,7 +1,7 @@
 # megabox-open-alert
 
 메가박스 특정 극장의 특정 날짜 예매가 열렸는지 주기적으로 확인하고, 열리면 Naver 메일로 알립니다.
-GitHub Actions에서 계속 실행됩니다.
+GitHub Actions에서 계속 실행됩니다. 메가박스를 확인하는 부분은 국내 서버(self-hosted runner)에서 돕니다.
 
 ## 동작
 
@@ -56,6 +56,19 @@ Secret이 등록되지 않은 동안에는 감시를 시작하지 않고 경고�
 - `watch`는 시작할 때마다 `watchdog`이 돌고 있는지 확인하고, 없으면 시작합니다. 둘이 서로를 살리는 구조입니다.
 - schedule도 걸어 두었지만 GitHub가 실행하지 않는 경우가 있어서 복구를 schedule에 맡기지 않습니다. 이미 실행 중이면 `guard` job에서 바로 끝납니다.
 
+## 국내 서버에서 실행
+
+메가박스는 해외 IP의 접속을 막을 때가 있습니다. (2026-12-11에 확인) 그래서 메가박스를 확인하는 `watch` job은 국내 서버에서 돌립니다.
+
+1. 국내 리전의 Linux 서버를 만들고, 서버에서 `curl -s -o /dev/null -m 15 -w "%{http_code}\n" https://www.megabox.co.kr/theater/list`가 `200`을 출력하는지 확인합니다.
+2. 저장소의 Settings, Actions, Runners에서 New self-hosted runner를 누르고, 화면에 나오는 명령을 서버에서 실행합니다. 마지막에 `./run.sh` 대신 `sudo ./svc.sh install`, `sudo ./svc.sh start`를 실행하면 서버가 다시 켜져도 runner가 자동으로 뜹니다.
+3. 저장소 변수를 등록합니다: `gh variable set WATCH_RUNNER --body self-hosted`
+4. 저장소가 public이면 Settings, Actions, General의 Approval for running fork pull request workflows를 Require approval for all external contributors로 바꿉니다. 다른 사람의 pull request가 서버에서 실행되는 것을 막기 위해서입니다.
+
+`WATCH_RUNNER` 변수를 지우면 `watch` job은 다시 GitHub의 runner에서 돕니다. `guard`와 `watchdog`은 항상 GitHub의 runner에서 돕니다. 서버가 꺼져서 감시 job이 10분 넘게 서버를 기다리기만 하면 `watchdog`이 메일로 알립니다.
+
+서버에는 `python3`(3.9 이상)만 있으면 되고, Naver 비밀번호를 서버에 저장하지 않습니다.
+
 ## 중단, 재실행
 
 - 중단: `gh workflow disable watch.yml`을 실행하고, 진행 중인 `watch` 실행은 Actions 탭에서 취소합니다. `watchdog`은 감시 workflow가 꺼진 것을 보고 5분 안에 스스로 멈춥니다.
@@ -73,5 +86,10 @@ python3 -m unittest discover -s tests      # 단위 테스트
 
 ## 접속 점검
 
-`probe` workflow는 GitHub Actions runner(해외 IP)에서 메가박스에 접속되는지 확인합니다.
-감시가 계속 실패하면 `gh workflow run probe.yml`로 먼저 확인해 보세요.
+`probe` workflow는 runner에서 메가박스에 접속되는지 단계별(DNS, TCP 연결, 첫 화면, 극장 목록, API)로 확인합니다.
+감시가 계속 실패하면 먼저 확인해 보세요.
+
+```
+gh workflow run probe.yml                    # GitHub의 runner(해외 IP)에서 확인합니다.
+gh workflow run probe.yml -f runner=server   # 등록한 국내 서버에서 확인합니다.
+```

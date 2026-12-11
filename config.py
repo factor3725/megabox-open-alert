@@ -76,6 +76,13 @@ MAIL_REJECTION_LIMIT = 2
 # watchdog이 지켜보는 감시 workflow의 파일 이름입니다.
 WATCH_WORKFLOW_FILE = "watch.yml"
 
+# 감시 workflow 안에서 실제로 감시 loop를 도는 job의 이름입니다.
+WATCH_JOB_NAME = "watch"
+
+# 감시 실행이 이 횟수만큼 연속으로 서버(runner)를 기다리기만 하면,
+# 서버가 꺼진 것으로 보고 메일을 1통 보냅니다.
+WATCHDOG_WAITING_POLLS_BEFORE_MAIL = 2
+
 # watchdog이 감시 실행이 살아 있는지 확인하는 주기(분)입니다.
 WATCHDOG_POLL_MINUTES = 5
 

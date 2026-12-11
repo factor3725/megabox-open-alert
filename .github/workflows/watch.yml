@@ -95,10 +95,13 @@ jobs:
           echo "이미 감시 중인 실행이 있어서 이번 실행은 건너뜁니다."
           echo "should_run=false" >> "$GITHUB_OUTPUT"
 
+  # 메가박스가 해외 IP를 막아서, 감시 job은 국내 서버(self-hosted runner)에서 돌립니다.
+  # 저장소 변수 WATCH_RUNNER에 runner의 label(예: self-hosted)을 넣으면 그곳에서 돌고,
+  # 변수가 없으면 GitHub의 runner에서 돕니다.
   watch:
     needs: guard
     if: needs.guard.outputs.should_run == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.WATCH_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 350
     env:
       NAVER_USER: ${{ secrets.NAVER_USER }}
@@ -107,6 +110,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      # 이 job의 step들은 서버에 gh CLI가 없어도 되도록 python3만 씁니다.
       - uses: actions/checkout@v4
 
       - name: Send status report mail
@@ -120,15 +124,7 @@ jobs:
       - name: Make sure the watchdog is running
         if: ${{ !inputs.test_mail }}
         continue-on-error: true
-        run: |
-          gh workflow enable watchdog.yml || true
-          active=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/watchdog.yml/runs?per_page=30" \
-            --jq '[.workflow_runs[] | select(.status != "completed")] | length')
-          echo "진행 중인 watchdog 실행: $active개"
-          if [ "$active" = "0" ]; then
-            gh workflow run watchdog.yml --ref "$GITHUB_REF_NAME"
-            echo "watchdog을 시작했습니다."
-          fi
+        run: python3 -u ghapi.py ensure-running watchdog.yml
 
       - name: Watch
         id: watch
@@ -137,20 +133,10 @@ jobs:
 
       - name: Hand off to the next run
         if: steps.watch.outputs.result == 'continue'
-        run: |
-          for try in 1 2 3 4 5; do
-            if gh workflow run watch.yml --ref "$GITHUB_REF_NAME" -f handoff_from="$GITHUB_RUN_ID"; then
-              echo "다음 실행을 시작했습니다."
-              exit 0
-            fi
-            echo "다음 실행을 시작하지 못했습니다 ($try/5). 잠시 뒤 다시 시도합니다."
-            sleep 10
-          done
-          echo "::error::다음 실행을 시작하지 못했습니다. 다음 schedule 실행이 감시를 다시 시작합니다."
-          exit 1
+        run: python3 -u ghapi.py dispatch watch.yml "handoff_from=$GITHUB_RUN_ID"
 
       - name: Stop watching
         if: steps.watch.outputs.result == 'opened' || steps.watch.outputs.result == 'expired'
         run: |
-          gh workflow disable watch.yml
-          gh workflow disable watchdog.yml || true
+          python3 -u ghapi.py disable watch.yml
+          python3 -u ghapi.py disable watchdog.yml || true

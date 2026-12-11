@@ -3,77 +3,81 @@
 GitHub의 schedule이 실행되지 않는 경우가 있어서, 감시가 비정상 종료했을 때 되살리는 일을
 schedule에 맡기지 않고 이 프로그램이 맡습니다. GitHub Actions의 watchdog workflow가 실행합니다.
 
+감시는 국내 서버(self-hosted runner)에서 돌고, 이 프로그램은 GitHub의 runner에서 돕니다.
+서버가 꺼지면 감시 실행이 서버를 기다리며 멈춰 있게 되는데, 그 상태가 이어지면 메일로 알립니다.
+
 사용법:
     python watchdog.py          지켜보는 loop를 실행합니다.
     python watchdog.py --once   1번만 확인하고 결과를 출력합니다. 아무것도 시작하지 않습니다.
 """
 
 import argparse
-import json
 import os
 import sys
 import time
-import urllib.request
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import config
+import ghapi
+import mailer
+from ghapi import GithubError, github_request  # noqa: F401  (테스트에서 이 이름으로 바꿔 끼웁니다)
 
 KST = ZoneInfo("Asia/Seoul")
-API_URL = "https://api.github.com"
 
 RESULT_CONTINUE = "continue"  # 실행 시간이 끝났습니다. 다음 실행이 이어받습니다.
 RESULT_STOPPED = "stopped"    # 감시 workflow가 꺼져 있습니다. 지켜볼 것이 없으므로 같이 끝냅니다.
-
-
-class GithubError(Exception):
-    """GitHub API 요청이 실패했을 때 냅니다."""
 
 
 def log(message):
     print(f"[{datetime.now(KST):%Y-%m-%d %H:%M:%S}] {message}", flush=True)
 
 
-def github_request(method, path, body=None):
-    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
-    if not token:
-        raise GithubError("GH_TOKEN이 없습니다.")
-    request = urllib.request.Request(
-        API_URL + path,
-        data=json.dumps(body).encode("utf-8") if body is not None else None,
-        method=method,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "megabox-open-alert-watchdog",
-        },
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=config.REQUEST_TIMEOUT_SECONDS) as response:
-            text = response.read().decode("utf-8")
-    except Exception as error:  # 접속 오류와 HTTP 오류를 모두 같은 오류로 다룹니다.
-        raise GithubError(f"{method} {path} 요청에 실패했습니다: {type(error).__name__}: {error}") from error
-    return json.loads(text) if text.strip() else None
-
-
-def workflow_path(repository):
-    return f"/repos/{repository}/actions/workflows/{config.WATCH_WORKFLOW_FILE}"
-
-
 def watch_workflow_state(repository):
     """감시 workflow가 켜져 있으면 "active"입니다."""
-    return github_request("GET", workflow_path(repository))["state"]
+    return ghapi.workflow_state(repository, config.WATCH_WORKFLOW_FILE)
+
+
+def active_watch_runs(repository):
+    """끝나지 않은 감시 실행들입니다. 대기 중인 실행도 포함합니다."""
+    return ghapi.active_runs(repository, config.WATCH_WORKFLOW_FILE)
 
 
 def active_watch_run_count(repository):
-    """끝나지 않은 감시 실행의 수입니다. 대기 중인 실행도 셉니다."""
-    runs = github_request("GET", workflow_path(repository) + "/runs?per_page=30")["workflow_runs"]
-    return sum(1 for run in runs if run.get("status") != "completed")
+    return len(active_watch_runs(repository))
+
+
+def watch_job_is_running(repository, runs):
+    """끝나지 않은 감시 실행 중에 감시 job이 실제로 돌고 있는 것이 있는지 봅니다.
+
+    실행은 있는데 감시 job이 돌고 있지 않다면, job이 서버(runner)를 기다리는 중입니다.
+    """
+    for run in runs:
+        for job in ghapi.run_jobs(repository, run["id"]):
+            if job.get("name") == config.WATCH_JOB_NAME and job.get("status") == "in_progress":
+                return True
+    return False
 
 
 def start_watch(repository, ref):
-    github_request("POST", workflow_path(repository) + "/dispatches", {"ref": ref})
+    ghapi.dispatch(repository, config.WATCH_WORKFLOW_FILE, ref)
+
+
+def build_runner_mail(waiting_minutes):
+    subject = "[메가박스 알림 오류] 감시 서버가 응답하지 않습니다"
+    lines = [
+        f"감시 실행이 약 {waiting_minutes}분째 서버를 기다리고 있습니다.",
+        "감시를 돌리는 국내 서버(GitHub Actions runner)가 꺼졌거나 GitHub와 연결이 끊긴 것 같습니다.",
+        "이 상태에서는 예매가 열려도 알림이 가지 않습니다.",
+        "",
+        "확인할 것:",
+        "- 서버가 켜져 있는지 (AWS Lightsail 콘솔)",
+        "- 저장소의 Settings, Actions, Runners에서 runner가 Idle이나 Active로 보이는지",
+    ]
+    repository = os.environ.get("GITHUB_REPOSITORY")
+    if repository:
+        lines += ["", f"https://github.com/{repository}/actions"]
+    return subject, "\n".join(lines) + "\n"
 
 
 def write_result(result):
@@ -85,12 +89,14 @@ def write_result(result):
 
 
 def guard_watch(repository, ref):
-    """감시 실행이 없는 상태가 이어지면 감시를 다시 시작합니다."""
+    """감시 실행이 없는 상태가 이어지면 다시 시작하고, 서버를 기다리기만 하면 메일로 알립니다."""
     deadline = time.monotonic() + config.RUN_DURATION_MINUTES * 60
     poll_seconds = config.WATCHDOG_POLL_MINUTES * 60
     cooldown_seconds = config.WATCHDOG_RESTART_COOLDOWN_MINUTES * 60
     misses = 0
     last_restart = None
+    waiting_polls = 0
+    runner_mail_sent = False
 
     log(
         f"감시 실행을 지켜보기 시작합니다. 확인 주기: {config.WATCHDOG_POLL_MINUTES}분, "
@@ -104,11 +110,26 @@ def guard_watch(repository, ref):
                 log(f"감시 workflow가 꺼져 있습니다 ({state}). 지켜보기를 끝냅니다.")
                 return RESULT_STOPPED
 
-            active = active_watch_run_count(repository)
-            if active > 0:
+            runs = active_watch_runs(repository)
+            if runs:
                 misses = 0
-                log(f"감시 실행 {active}개가 진행 중입니다.")
+                if watch_job_is_running(repository, runs):
+                    waiting_polls = 0
+                    runner_mail_sent = False
+                    log(f"감시 실행 {len(runs)}개가 진행 중입니다.")
+                else:
+                    waiting_polls += 1
+                    log(f"감시 실행이 서버를 기다리고 있습니다 ({waiting_polls}번 연속).")
+                    if waiting_polls >= config.WATCHDOG_WAITING_POLLS_BEFORE_MAIL and not runner_mail_sent:
+                        minutes = waiting_polls * config.WATCHDOG_POLL_MINUTES
+                        try:
+                            mailer.send_email(*build_runner_mail(minutes))
+                            runner_mail_sent = True
+                            log("서버가 응답하지 않는다는 메일을 보냈습니다.")
+                        except mailer.MailError as error:
+                            log(f"서버가 응답하지 않는다는 메일을 보내지 못했습니다: {error}")
             else:
+                waiting_polls = 0
                 misses += 1
                 log(f"진행 중인 감시 실행이 없습니다 ({misses}번 연속).")
                 cooled_down = last_restart is None or time.monotonic() - last_restart >= cooldown_seconds
@@ -142,7 +163,11 @@ def main():
     if args.once:
         try:
             log(f"감시 workflow 상태: {watch_workflow_state(repository)}")
-            log(f"진행 중인 감시 실행: {active_watch_run_count(repository)}개")
+            runs = active_watch_runs(repository)
+            log(f"진행 중인 감시 실행: {len(runs)}개")
+            if runs:
+                running = watch_job_is_running(repository, runs)
+                log("감시 job이 돌고 있습니다." if running else "감시 job이 서버를 기다리고 있습니다.")
         except GithubError as error:
             log(f"오류: {error}")
             return 1

@@ -4,6 +4,8 @@ name: watchdog
 # GitHub의 schedule이 실행되지 않는 경우가 있어서, 복구를 schedule에 맡기지 않으려고 둡니다.
 # watch와 같은 방식으로 약 5시간 30분 동안 loop를 돌고, 끝나면 다음 실행을 스스로 시작합니다.
 # watch는 시작할 때마다 이 workflow가 돌고 있는지 확인하고, 없으면 시작합니다.
+# 감시는 국내 서버에서 돌지만 이 workflow는 GitHub의 runner에서 돕니다.
+# 그래서 서버가 꺼져도 이 workflow는 살아 있고, 감시가 서버를 기다리기만 하면 메일로 알립니다.
 on:
   workflow_dispatch:
     inputs:
@@ -78,6 +80,10 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      # 서버가 응답하지 않을 때 메일로 알리려고 메일 설정을 넘깁니다.
+      NAVER_USER: ${{ secrets.NAVER_USER }}
+      NAVER_APP_PASSWORD: ${{ secrets.NAVER_APP_PASSWORD }}
+      MAIL_TO: ${{ secrets.MAIL_TO }}
     steps:
       - uses: actions/checkout@v4
 

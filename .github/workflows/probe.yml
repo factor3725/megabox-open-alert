@@ -1,16 +1,25 @@
 name: probe
 
-# GitHub Actions runner(해외 IP)에서 메가박스에 접속되는지 확인하는 수동 점검용 workflow입니다.
+# runner에서 메가박스에 접속되는지 확인하는 수동 점검용 workflow입니다.
+# GitHub의 runner(해외 IP)와 등록한 국내 서버 중에서 골라서 점검할 수 있습니다.
 # 어느 단계에서 막히는지 보려고 DNS, TCP 연결, 첫 화면, 극장 목록, API를 차례로 확인합니다.
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "어디에서 점검할지 고릅니다. server는 등록한 국내 서버(self-hosted runner)입니다"
+        type: choice
+        options:
+          - github
+          - server
+        default: github
 
 permissions:
   contents: read
 
 jobs:
   probe:
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner == 'server' && 'self-hosted' || 'ubuntu-latest' }}
     timeout-minutes: 8
     steps:
       - name: Show runner IP location
