@@ -14,14 +14,14 @@ import os
 import random
 import sys
 import time
-from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
+from datetime import datetime, timedelta, timezone
 
 import config
 import mailer
 import megabox
 
-KST = ZoneInfo("Asia/Seoul")
+# 한국은 서머타임이 없어서 고정된 +9시간으로 둡니다. (zoneinfo가 없는 Python 3.8에서도 돕니다)
+KST = timezone(timedelta(hours=9), "KST")
 WEEKDAYS = "월화수목금토일"
 
 # 감시 loop가 끝난 이유입니다. workflow가 이 값을 보고 다음 동작을 정합니다.

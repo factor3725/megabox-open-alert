@@ -15,15 +15,15 @@ import argparse
 import os
 import sys
 import time
-from datetime import datetime
-from zoneinfo import ZoneInfo
+from datetime import datetime, timedelta, timezone
 
 import config
 import ghapi
 import mailer
 from ghapi import GithubError, github_request  # noqa: F401  (테스트에서 이 이름으로 바꿔 끼웁니다)
 
-KST = ZoneInfo("Asia/Seoul")
+# 한국은 서머타임이 없어서 고정된 +9시간으로 둡니다. (zoneinfo가 없는 Python 3.8에서도 돕니다)
+KST = timezone(timedelta(hours=9), "KST")
 
 RESULT_CONTINUE = "continue"  # 실행 시간이 끝났습니다. 다음 실행이 이어받습니다.
 RESULT_STOPPED = "stopped"    # 감시 workflow가 꺼져 있습니다. 지켜볼 것이 없으므로 같이 끝냅니다.
