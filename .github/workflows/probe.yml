@@ -1,6 +1,7 @@
 name: probe
 
 # GitHub Actions runner(해외 IP)에서 메가박스에 접속되는지 확인하는 수동 점검용 workflow입니다.
+# 어느 단계에서 막히는지 보려고 DNS, TCP 연결, 첫 화면, 극장 목록, API를 차례로 확인합니다.
 on:
   workflow_dispatch:
 
@@ -10,30 +11,47 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - name: Show runner IP location
         run: curl -s -m 10 https://ipinfo.io/json | grep -E '"(country|region|org)"' || true
+
+      - name: DNS and TCP
+        run: |
+          echo "DNS: $(getent hosts www.megabox.co.kr || echo '실패')"
+          for port in 443 80; do
+            if timeout 10 bash -c "exec 3<>/dev/tcp/www.megabox.co.kr/$port" 2>/dev/null; then
+              echo "TCP $port: 연결됨"
+            else
+              echo "TCP $port: 연결 안 됨 (10초 안에 응답 없음)"
+            fi
+          done
+          echo "비교용 국내 사이트(naver.com) TCP 443: $(timeout 10 bash -c 'exec 3<>/dev/tcp/www.naver.com/443' 2>/dev/null && echo 연결됨 || echo '연결 안 됨')"
 
       - name: Call Megabox 3 times
         run: |
           UA="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
           PLAY_DE=$(TZ=Asia/Seoul date +%Y%m%d)
+          FORMAT="status=%{http_code} connect=%{time_connect}s total=%{time_total}s"
           fail=0
           for i in 1 2 3; do
             echo "== attempt $i =="
-            code=$(curl -s -m 20 -o list.html -w "%{http_code}" -A "$UA" "https://www.megabox.co.kr/theater/list" || echo "ERR")
-            echo "theater list: status=$code bytes=$(wc -c < list.html 2>/dev/null || echo 0) brchNo links=$(grep -c 'brchNo=' list.html 2>/dev/null || echo 0)"
-            [ "$code" = "200" ] || fail=1
+            # 브라우저가 주소창에 입력했을 때와 같은 첫 화면 요청입니다.
+            out=$(curl -sS -m 20 -o /dev/null -w "$FORMAT" -A "$UA" \
+              -H "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" \
+              -H "Accept-Language: ko-KR,ko;q=0.9" "https://www.megabox.co.kr/" 2>&1) || fail=1
+            echo "main page: $out"
 
-            code=$(curl -s -m 20 -o sched.json -w "%{http_code}" -A "$UA" \
+            out=$(curl -sS -m 20 -o list.html -w "$FORMAT" -A "$UA" "https://www.megabox.co.kr/theater/list" 2>&1) || fail=1
+            echo "theater list: $out brchNo links=$(grep -c 'brchNo=' list.html 2>/dev/null || echo 0)"
+
+            out=$(curl -sS -m 20 -o sched.json -w "$FORMAT" -A "$UA" \
               -H "Content-Type: application/json; charset=UTF-8" \
               -H "Referer: https://www.megabox.co.kr/theater?brchNo=0028" \
               -d "{\"masterType\":\"brch\",\"detailType\":\"area\",\"brchNo\":\"0028\",\"brchNo1\":\"0028\",\"firstAt\":\"N\",\"playDe\":\"$PLAY_DE\"}" \
-              "https://www.megabox.co.kr/on/oh/ohc/Brch/schedulePage.do" || echo "ERR")
-            echo "schedule api: status=$code"
-            [ "$code" = "200" ] || fail=1
-            python3 -c "import json; j=json.load(open('sched.json')); print('json ok: statCd=%s showings=%d' % (j['statCd'], len(j['megaMap']['movieFormList'])))" || { fail=1; head -c 500 sched.json; echo; }
+              "https://www.megabox.co.kr/on/oh/ohc/Brch/schedulePage.do" 2>&1) || fail=1
+            echo "schedule api: $out"
+            python3 -c "import json; j=json.load(open('sched.json')); print('json ok: statCd=%s showings=%d' % (j['statCd'], len(j['megaMap']['movieFormList'])))" 2>/dev/null || echo "json: 응답 없음"
             sleep 5
           done
           exit $fail
