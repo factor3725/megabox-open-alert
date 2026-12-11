@@ -60,7 +60,7 @@ Secret이 등록되지 않은 동안에는 감시를 시작하지 않고 경고�
 
 메가박스는 해외 IP의 접속을 막을 때가 있습니다. (2026-12-11에 확인) 그래서 메가박스를 확인하는 `watch` job은 국내 서버에서 돌립니다.
 
-1. 국내 리전의 Linux 서버를 만들고, 서버에서 `curl -s -o /dev/null -m 15 -w "%{http_code}\n" https://www.megabox.co.kr/theater/list`가 `200`을 출력하는지 확인합니다.
+1. 국내 리전의 Linux 서버를 만들고, 서버에서 `curl -s -o /dev/null -m 15 -A "Mozilla/5.0" -w "%{http_code}\n" https://www.megabox.co.kr/theater/list`가 `200`을 출력하는지 확인합니다. 메가박스는 `curl`의 기본 User-Agent로 온 요청을 끊기 때문에 `-A` 옵션이 꼭 필요합니다.
 2. 저장소의 Settings, Actions, Runners에서 New self-hosted runner를 누르고, 화면에 나오는 명령을 서버에서 실행합니다. 마지막에 `./run.sh` 대신 `sudo ./svc.sh install`, `sudo ./svc.sh start`를 실행하면 서버가 다시 켜져도 runner가 자동으로 뜹니다.
 3. 저장소 변수를 등록합니다: `gh variable set WATCH_RUNNER --body self-hosted`
 4. 저장소가 public이면 Settings, Actions, General의 Approval for running fork pull request workflows를 Require approval for all external contributors로 바꿉니다. 다른 사람의 pull request가 서버에서 실행되는 것을 막기 위해서입니다.
